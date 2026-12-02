@@ -275,6 +275,13 @@ public readonly struct TokenSet : IEquatable<TokenSet>
     // and has char and Rune overloads.
     public bool ContainsToken(ReadOnlySpan<char> grapheme);
     public bool ContainsRune(int codepoint);
+
+    // For user-defined rules that project a set into a normalization form
+    // rune by rune, the way Identifier does under FormKC. Splits the set's
+    // runes into a set of runes already in the form and a list of single
+    // runes that might change, without building a string for every rune.
+    public (TokenSet Unchanged, IReadOnlyList<int> RunesThatMayChange)
+        SplitRunesByNormalization(NormalizationForm form);
 }
 ```
 

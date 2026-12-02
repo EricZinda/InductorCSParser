@@ -319,11 +319,18 @@ internal sealed class IdentifierRule : Rule
         TokenSet source, NormalizationForm form)
         => ProjectByRunes(source, form, headOnly: false);
 
-    private static TokenSet ProjectByRunes(
+    // Internal (not private) so TokenSetProjectionTests can compare it
+    // against a rune-by-rune projection.
+    internal static TokenSet ProjectByRunes(
         TokenSet source, NormalizationForm form, bool headOnly)
     {
-        var runes = new List<(int Low, int High)>();
-        foreach (int rune in source.EnumerateRunes())
+        // A rune already in the form projects to itself, so the unchanged
+        // runes go into the result as a set, without a string per rune.
+        // Only the runes that might change go through AddProjectedRunes.
+        (TokenSet unchanged, IReadOnlyList<int> runesThatMayChange) =
+            source.SplitRunesByNormalization(form);
+        List<(int Low, int High)> runes = new();
+        foreach (int rune in runesThatMayChange)
         {
             AddProjectedRunes(char.ConvertFromUtf32(rune), form, headOnly, runes);
         }
@@ -332,8 +339,8 @@ internal sealed class IdentifierRule : Rule
             AddProjectedRunes(grapheme, form, headOnly, runes);
         }
         // Surrogate members (from TokenSet.Surrogates / SurrogateRange) are
-        // intentionally dropped here: EnumerateRunes already skips them, they
-        // have no normalized expansion (Normalize throws on them), and
+        // intentionally dropped here: SplitRunesByNormalization skips them,
+        // they have no normalized expansion (Normalize throws on them), and
         // FromRanges rejects them as endpoints. Unlike
         // TokenSet.WithCompatibilityEquivalents, which preserves them for
         // general callers, ProjectByRunes runs only when a form is chosen,
@@ -342,7 +349,7 @@ internal sealed class IdentifierRule : Rule
         // Dropping them keeps this path free of unreachable, untestable
         // work rather than mirroring WithCompatibilityEquivalents for its own
         // sake.
-        return TokenSet.FromRanges(runes.ToArray());
+        return unchanged | TokenSet.FromRanges(runes.ToArray());
     }
 
     private static void AddProjectedRunes(

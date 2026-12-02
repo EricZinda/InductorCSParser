@@ -325,7 +325,8 @@ public readonly partial struct TokenSet : IEquatable<TokenSet>
     /// </para>
     /// <para>
     /// Surrogate runes (U+D800..U+DFFF) pass through unchanged: they aren't
-    /// runes (<see cref="string.Normalize(System.Text.NormalizationForm)">string.Normalize</see> throws on them), and a normalized <see cref="InductorParser.Rule.Compile(System.Text.NormalizationForm?)">Rule.Compile</see> won't
+    /// runes (<see cref="string.Normalize(System.Text.NormalizationForm)">string.Normalize</see> throws on them),
+    /// and a normalized <see cref="InductorParser.Rule.Compile(System.Text.NormalizationForm?)">Rule.Compile</see> won't
     /// see them in input, so leaving them in is harmless and preserves the
     /// unnormalized-<see cref="InductorParser.Rule.Compile(System.Text.NormalizationForm?)">Rule.Compile</see> semantics some grammars rely on.
     /// </para>
@@ -344,14 +345,14 @@ public readonly partial struct TokenSet : IEquatable<TokenSet>
     /// </remarks>
     public TokenSet NormalizedFor(NormalizationForm form, List<(string original, string normalized)>? multiGraphemeConversions = null)
     {
-        // The body walks every rune in every range and checks IsNormalized
-        // (and calls Normalize when a rune isn't already normalized) per
-        // rune, which is expensive on a built-in the size of
-        // TokenSet.Letters (tens of thousands of code points across every
-        // letter category). Without this cache, every Compile of a grammar
-        // with N OneOf(TokenSet.Letters) leaves repeats the same walk N
-        // times for the same (set, form) pair, even though TokenSet is
-        // immutable and the projection is a pure function of its inputs.
+        // The body calls SplitRunesByNormalization to find which runes
+        // might change under the form, then normalizes each one that does.
+        // That walk is expensive on a built-in the size of TokenSet.Letters
+        // (about 136,000 code points across every letter category).
+        // Without this cache, every Compile of a grammar with N
+        // OneOf(TokenSet.Letters) leaves repeats the same walk N times for
+        // the same (set, form) pair, even though TokenSet is immutable and
+        // the projection is a pure function of its inputs.
         var key = (this, form);
         if (_normalizedCache.TryGetValue(key, out var hit))
         {
@@ -366,43 +367,32 @@ public readonly partial struct TokenSet : IEquatable<TokenSet>
         // conversions into whatever list the caller passed.
         var localConversions = new List<(string original, string normalized)>();
         bool changed = false;
-        var newIntervals = new List<Interval>();
         var newGraphemes = new List<string>();
+        (TokenSet unchanged, IReadOnlyList<int> runesThatMayChange) = SplitRunesByNormalization(form);
+        List<Interval> newIntervals = new(unchanged._ranges ?? Array.Empty<Interval>());
+        // Surrogates can't be normalized, so they stay as they are.
+        AddSurrogateIntervals(newIntervals);
 
-        var ranges = _ranges;
-        if (ranges != null)
+        foreach (int rune in runesThatMayChange)
         {
-            for (int index = 0; index < ranges.Length; index++)
+            string runeString = char.ConvertFromUtf32(rune);
+            string normalized;
+            try
             {
-                int low = ranges[index].Low;
-                int high = ranges[index].High;
-                for (int rune = low; rune <= high; rune++)
+                if (UnicodeNormalization.IsNormalized(runeString, form))
                 {
-                    if (rune >= 0xD800 && rune <= 0xDFFF)
-                    {
-                        newIntervals.Add(new Interval(rune, rune));
-                        continue;
-                    }
-                    string runeString = char.ConvertFromUtf32(rune);
-                    string normalized;
-                    try
-                    {
-                        if (UnicodeNormalization.IsNormalized(runeString, form))
-                        {
-                            newIntervals.Add(new Interval(rune, rune));
-                            continue;
-                        }
-                        normalized = UnicodeNormalization.Normalize(runeString, form);
-                    }
-                    catch (ArgumentException)
-                    {
-                        changed = true;
-                        continue;
-                    }
-                    changed = true;
-                    AddProjectedEntry(runeString, normalized, newIntervals, newGraphemes, localConversions);
+                    newIntervals.Add(new Interval(rune, rune));
+                    continue;
                 }
+                normalized = UnicodeNormalization.Normalize(runeString, form);
             }
+            catch (ArgumentException)
+            {
+                changed = true;
+                continue;
+            }
+            changed = true;
+            AddProjectedEntry(runeString, normalized, newIntervals, newGraphemes, localConversions);
         }
 
         var multiRune = _multiRuneGraphemes;
@@ -453,17 +443,20 @@ public readonly partial struct TokenSet : IEquatable<TokenSet>
         return result;
     }
 
-    // The (input set, form) pair determines the projected set and the
-    // conversions emitted, so caching on the pair is safe. Concurrent
-    // because nothing else in TokenSet holds a lock and built-ins like
-    // TokenSet.Letters can be touched by multiple threads racing on
-    // first Compile. TokenSet has value-based Equals / GetHashCode, so
-    // two sets built through different code paths that hold the same
-    // tokens share an entry.
+    // What NormalizedFor returns for one (set, form): the projected set and
+    // the multi-grapheme conversions it dropped.
     private sealed record CachedProjection(
         TokenSet Result,
         IReadOnlyList<(string Original, string Normalized)> Conversions);
 
+    // NormalizedFor's results, keyed by (set, form). The result depends
+    // only on those two, so a cached entry is always right. Two sets with
+    // the same members share an entry even if they were built separately,
+    // because TokenSet compares by contents. It's a ConcurrentDictionary
+    // because two threads can each compile a different grammar at the same
+    // time, and both grammars can use the same set (TokenSet.Letters, say).
+    // Compiling one grammar from two threads at once isn't supported (see
+    // "Thread Safety" in docs/InductorParserReference.md).
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
         (TokenSet Source, NormalizationForm Form), CachedProjection> _normalizedCache = new();
 
@@ -473,6 +466,144 @@ public readonly partial struct TokenSet : IEquatable<TokenSet>
     // them or a set projected under the old implementation would
     // satisfy a lookup under the new one.
     internal static void ResetNormalizedCacheForTesting() => _normalizedCache.Clear();
+
+    // Piece sizes for SplitRunesByNormalization. They only change how many
+    // strings it builds, not its result.
+    private const int NormalizationPieceSize = 256;
+    private const int NormalizationSmallestSplit = 16;
+
+    /// <summary>
+    /// Splits this set's runes into the ones that are already in
+    /// <paramref name="form"/> on their own, returned as a set, and the ones
+    /// that might change, returned one at a time in ascending order. Use it
+    /// to project a large set into a normalization form rune by rune without
+    /// building a string for every rune: keep the <c>Unchanged</c> set as it
+    /// is, and normalize only the runes that might change.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A rune in <c>RunesThatMayChange</c> isn't guaranteed to change. Some
+    /// are already in the form and land there only because they were checked
+    /// together with neighbors, so check each one yourself (for example with
+    /// <see cref="NormalizationHelpers.IsNormalized(string, NormalizationForm)">NormalizationHelpers.IsNormalized</see>).
+    /// Every rune in <c>Unchanged</c> is in the form on its own.
+    /// </para>
+    /// <para>
+    /// Like <see cref="EnumerateRunes">TokenSet.EnumerateRunes()</see>, this
+    /// covers only the set's single-rune members and skips surrogates. So
+    /// <c>Unchanged</c> has no surrogates and no multi-rune graphemes. The
+    /// multi-rune grapheme members are in
+    /// <see cref="EnumerateMultiRuneGraphemes">TokenSet.EnumerateMultiRuneGraphemes()</see>.
+    /// </para>
+    /// </remarks>
+    public (TokenSet Unchanged, IReadOnlyList<int> RunesThatMayChange) SplitRunesByNormalization(NormalizationForm form)
+    {
+        // Checking each rune separately takes a string per rune (about
+        // 136,000 for TokenSet.Letters). Instead this checks up to 256 runes
+        // with one IsNormalized call. If the whole piece is normalized, so is
+        // every rune in it, because a rune that changes on its own (U+212A
+        // KELVIN SIGN becomes K) can never appear in normalized text (UAX #15
+        // section 9). A piece that isn't normalized is split in half and each
+        // half is checked again, until it's 16 runes or fewer. Then its runes
+        // go into the may-change list.
+        List<Interval> unchangedIntervals = new();
+        List<int> runesThatMayChange = new();
+        var ranges = _ranges;
+        if (ranges == null) return (Empty, runesThatMayChange);
+        StringBuilder pieceText = new(NormalizationPieceSize * 2);
+        foreach (Interval range in ranges)
+        {
+            int pieceLow = range.Low;
+            while (pieceLow <= range.High)
+            {
+                // Skip the surrogate block.
+                if (pieceLow >= SurrogateLow && pieceLow <= SurrogateHigh)
+                {
+                    pieceLow = Math.Min(range.High, SurrogateHigh) + 1;
+                    continue;
+                }
+                int pieceHigh = Math.Min(range.High, pieceLow + NormalizationPieceSize - 1);
+                // End the piece before the surrogate block so it holds
+                // only scalars. The next pass through the loop skips the
+                // block.
+                if (pieceLow < SurrogateLow && pieceHigh >= SurrogateLow)
+                    pieceHigh = SurrogateLow - 1;
+                SplitPieceByNormalization(pieceLow, pieceHigh, form, pieceText, unchangedIntervals, runesThatMayChange);
+                pieceLow = pieceHigh + 1;
+            }
+        }
+        // Normalize merges neighboring pieces that both passed back into
+        // one interval.
+        return (new TokenSet(Normalize(unchangedIntervals)), runesThatMayChange);
+    }
+
+    private static void SplitPieceByNormalization(
+        int low, int high, NormalizationForm form, StringBuilder pieceText,
+        List<Interval> unchangedIntervals, List<int> runesThatMayChange)
+    {
+        if (RangeToTextIsNormalized(low, high, form, pieceText))
+        {
+            unchangedIntervals.Add(new Interval(low, high));
+            return;
+        }
+        int runeCount = high - low + 1;
+        if (runeCount <= NormalizationSmallestSplit)
+        {
+            for (int rune = low; rune <= high; rune++)
+                runesThatMayChange.Add(rune);
+            return;
+        }
+        // Left half first, so the may-change list stays in ascending order.
+        int middle = low + runeCount / 2;
+        SplitPieceByNormalization(low, middle - 1, form, pieceText, unchangedIntervals, runesThatMayChange);
+        SplitPieceByNormalization(middle, high, form, pieceText, unchangedIntervals, runesThatMayChange);
+    }
+
+    // Adds the part of each of this set's ranges that falls in the
+    // surrogate block (U+D800..U+DFFF) to `intervals`.
+    private void AddSurrogateIntervals(List<Interval> intervals)
+    {
+        var ranges = _ranges;
+        if (ranges == null) return;
+        foreach (Interval range in ranges)
+        {
+            if (range.High < SurrogateLow || range.Low > SurrogateHigh) continue;
+            intervals.Add(new Interval(
+                Math.Max(range.Low, SurrogateLow), Math.Min(range.High, SurrogateHigh)));
+        }
+    }
+
+    // Builds a new string from the runes low..high (reusing `pieceText` as
+    // the buffer) and returns whether that string is in `form`. A piece
+    // the normalizer refuses (one holding U+FFFE, see the
+    // NormalizedFor remarks) counts as not normalized, so it gets split
+    // and the refused rune reaches the caller's per-rune handling, which
+    // drops it the same way it always has.
+    private static bool RangeToTextIsNormalized(int low, int high, NormalizationForm form, StringBuilder pieceText)
+    {
+        pieceText.Clear();
+        for (int rune = low; rune <= high; rune++)
+        {
+            if (rune < 0x10000)
+            {
+                pieceText.Append((char)rune);
+            }
+            else
+            {
+                int offset = rune - 0x10000;
+                pieceText.Append((char)(0xD800 + (offset >> 10)));
+                pieceText.Append((char)(0xDC00 + (offset & 0x3FF)));
+            }
+        }
+        try
+        {
+            return UnicodeNormalization.IsNormalized(pieceText.ToString(), form);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
 
     // Helper: place `normalized` into the right bucket (intervals for
     // single-rune, graphemes for multi-rune-but-single-grapheme), or report
@@ -540,33 +671,22 @@ public readonly partial struct TokenSet : IEquatable<TokenSet>
     public TokenSet WithCompatibilityEquivalents(NormalizationForm form)
     {
         bool changed = false;
-        var newIntervals = new List<Interval>();
         var newGraphemes = new List<string>();
+        (TokenSet unchanged, IReadOnlyList<int> runesThatMayChange) = SplitRunesByNormalization(form);
+        List<Interval> newIntervals = new(unchanged._ranges ?? Array.Empty<Interval>());
+        // Surrogates can't be normalized, so they stay as they are.
+        AddSurrogateIntervals(newIntervals);
 
-        var ranges = _ranges;
-        if (ranges != null)
+        foreach (int rune in runesThatMayChange)
         {
-            for (int index = 0; index < ranges.Length; index++)
+            string entry = char.ConvertFromUtf32(rune);
+            if (!TryGetNormalizedConversion(entry, form, out string? normalized))
             {
-                int low = ranges[index].Low;
-                int high = ranges[index].High;
-                for (int rune = low; rune <= high; rune++)
-                {
-                    if (rune >= 0xD800 && rune <= 0xDFFF)
-                    {
-                        newIntervals.Add(new Interval(rune, rune));
-                        continue;
-                    }
-                    string entry = char.ConvertFromUtf32(rune);
-                    if (!TryGetNormalizedConversion(entry, form, out string? normalized))
-                    {
-                        newIntervals.Add(new Interval(rune, rune));
-                        continue;
-                    }
-                    AddProjectedConversion(normalized, newIntervals, newGraphemes);
-                    changed = true;
-                }
+                newIntervals.Add(new Interval(rune, rune));
+                continue;
             }
+            AddProjectedConversion(normalized, newIntervals, newGraphemes);
+            changed = true;
         }
 
         var multiRune = _multiRuneGraphemes;
