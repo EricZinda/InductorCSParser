@@ -261,6 +261,9 @@ public readonly struct TokenSet : IEquatable<TokenSet>
                                                                  // cluster throws, use Graphemes)
     public static TokenSet Graphemes(params string[] clusters);  // one member per grapheme cluster
     public static TokenSet Category(UnicodeCategory category);   // every scalar in the category
+    public static TokenSet Categories(params UnicodeCategory[] categories);
+                                                                 // union of the categories, built in one
+                                                                 // pass over Unicode instead of one per category
 
     public static TokenSet operator |(TokenSet a, TokenSet b);   // union
     public static TokenSet operator &(TokenSet a, TokenSet b);   // intersection

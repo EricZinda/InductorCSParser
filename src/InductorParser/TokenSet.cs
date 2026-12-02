@@ -1522,7 +1522,9 @@ public readonly partial struct TokenSet : IEquatable<TokenSet>
     /// <summary>
     /// The set of every scalar value in the given <see cref="UnicodeCategory"/>.
     /// The result is cached, so repeated calls for the same category are
-    /// hash-table lookups.
+    /// hash-table lookups. To combine several categories, use
+    /// <see cref="Categories(UnicodeCategory[])">TokenSet.Categories</see>,
+    /// which builds them all in one pass over Unicode.
     /// </summary>
     public static TokenSet Category(UnicodeCategory category)
     {
@@ -1531,17 +1533,36 @@ public readonly partial struct TokenSet : IEquatable<TokenSet>
         return _categoryCache[category];
     }
 
+    /// <summary>
+    /// The set of every scalar value in any of the given
+    /// <see cref="UnicodeCategory"/> values: the same set as joining
+    /// <see cref="Category(UnicodeCategory)">TokenSet.Category</see> calls
+    /// with <c>|</c>, but cheaper to build. Each category that isn't cached
+    /// yet needs a scan of all 1.1 million code points, and this method does
+    /// one scan for all of them instead of one scan per category. For example,
+    /// <c>TokenSet.Categories(UnicodeCategory.NonSpacingMark, UnicodeCategory.SpacingCombiningMark, UnicodeCategory.EnclosingMark)</c>
+    /// is every combining mark. Each category's set is cached the same way
+    /// <see cref="Category(UnicodeCategory)">TokenSet.Category</see> caches
+    /// it. No categories gives <see cref="Empty"/>, and a repeated category
+    /// counts once.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="categories"/> is null.</exception>
+    public static TokenSet Categories(params UnicodeCategory[] categories)
+    {
+        if (categories == null) throw new ArgumentNullException(nameof(categories));
+        BuildCategories(categories);
+        TokenSet result = Empty;
+        foreach (UnicodeCategory category in categories)
+            result = result | _categoryCache[category];
+        return result;
+    }
+
     // Composite built-ins. Letters is the union of the five "Letter"
     // UnicodeCategory values. Digits is one category. Wrapped in Lazy so
     // the union work happens once and is cached. Without it, every access
-    // to TokenSet.Letters would redo the four | merges.
-    //
-    // The Lazy factory calls BuildCategories with the full batch first, so
-    // all five category scans happen in a single 0..0x10FFFF pass rather
-    // than five separate passes. Each subsequent Category(...) call lookup
-    // is then a cache hit.
+    // to TokenSet.Letters would redo the | merges.
     private static readonly Lazy<TokenSet> _letters = new Lazy<TokenSet>(() =>
-        CategoriesUnion(
+        Categories(
             UnicodeCategory.UppercaseLetter,
             UnicodeCategory.LowercaseLetter,
             UnicodeCategory.TitlecaseLetter,
@@ -1550,22 +1571,11 @@ public readonly partial struct TokenSet : IEquatable<TokenSet>
     private static readonly Lazy<TokenSet> _digits = new Lazy<TokenSet>(() =>
         Category(UnicodeCategory.DecimalDigitNumber));
 
-    // Shared helper for built-ins: ensure every target category is cached
-    // (one scan for all missing targets), then union them in order.
-    private static TokenSet CategoriesUnion(params UnicodeCategory[] targets)
-    {
-        BuildCategories(targets);
-        var result = Category(targets[0]);
-        for (int index = 1; index < targets.Length; index++)
-            result = result | Category(targets[index]);
-        return result;
-    }
-
     // InlineWhitespace is "whitespace within a line": every rune that
     // char.IsWhiteSpace accepts minus the seven UTS #18 single-rune line
     // terminators (LF, VT, FF, CR, NEL, LS, PS). It doesn't decompose
     // cleanly into UnicodeCategory values, so it's built by a predicate
-    // scan rather than CategoriesUnion. For line terminators see
+    // scan rather than Categories. For line terminators see
     // LineTerminators below and Rules.EndOfLine().
     private static readonly Lazy<TokenSet> _inlineWhitespace = new Lazy<TokenSet>(BuildInlineWhitespace);
 
@@ -1899,15 +1909,7 @@ public readonly partial struct TokenSet : IEquatable<TokenSet>
                 continue;
             }
 
-            // CharUnicodeInfo.GetUnicodeCategory has a (char) overload for
-            // code points that fit in one UTF-16 char (U+0000..U+FFFF) and
-            // a (string, int) overload for supplementary-plane code points.
-            // We pick the cheaper path for the single-char half.
-            UnicodeCategory category;
-            if (codepoint <= 0xFFFF)
-                category = CharUnicodeInfo.GetUnicodeCategory((char)codepoint);
-            else
-                category = CharUnicodeInfo.GetUnicodeCategory(char.ConvertFromUtf32(codepoint), 0);
+            UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(codepoint);
 
             for (int index = 0; index < missing.Count; index++)
             {

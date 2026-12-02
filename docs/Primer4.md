@@ -204,10 +204,11 @@ Defense: widen the strip set to include combining marks. Unicode's Mark group is
 
 ```csharp
 static readonly TokenSet InvisiblesAndMarks =
-    TokenSet.Category(UnicodeCategory.Format)
-    | TokenSet.Category(UnicodeCategory.NonSpacingMark)
-    | TokenSet.Category(UnicodeCategory.SpacingCombiningMark)
-    | TokenSet.Category(UnicodeCategory.EnclosingMark);
+    TokenSet.Categories(
+        UnicodeCategory.Format,
+        UnicodeCategory.NonSpacingMark,
+        UnicodeCategory.SpacingCombiningMark,
+        UnicodeCategory.EnclosingMark);
 
 // FormKD first so 'ï' decomposes to 'i' + mark, then drop every mark.
 // "ki<CGJ>ll" and "kïll" both collapse to "kill" before the rule runs.

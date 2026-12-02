@@ -83,13 +83,13 @@ public readonly partial struct TokenSet
 {
     // ============================================================
     // Build methods: combine the spec constants with the BCL's
-    // CategoriesUnion to produce the final XID sets.
+    // category data (through Categories) to produce the final XID sets.
     // ============================================================
 
     // Each Build method below is a direct translation of one line from
     // the formula at the top of this file. The "|" operator is "+", and
     // "-" is set difference. The General_Category operands (Lu..Nl, Mn, Mc,
-    // Nd, Pc) come through CategoriesUnion, which reads the BCL's category
+    // Nd, Pc) come through Categories, which reads the BCL's category
     // data, so they track whatever Unicode version the BCL ships. Every other
     // operand is a hand-typed constant below, transcribed from the
     // Unicode 17.0 UCD.
@@ -98,7 +98,7 @@ public readonly partial struct TokenSet
     //          - Pattern_Syntax - Pattern_White_Space
     private static TokenSet BuildIdStart()
     {
-        var lettersAndLetterNumber = CategoriesUnion(
+        TokenSet lettersAndLetterNumber = Categories(
             UnicodeCategory.UppercaseLetter,
             UnicodeCategory.LowercaseLetter,
             UnicodeCategory.TitlecaseLetter,
@@ -114,7 +114,7 @@ public readonly partial struct TokenSet
     //             - Pattern_Syntax - Pattern_White_Space
     private static TokenSet BuildIdContinue()
     {
-        var continueExtraCategories = CategoriesUnion(
+        TokenSet continueExtraCategories = Categories(
             UnicodeCategory.NonSpacingMark,
             UnicodeCategory.SpacingCombiningMark,
             UnicodeCategory.DecimalDigitNumber,

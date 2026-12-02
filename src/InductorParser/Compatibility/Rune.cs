@@ -108,12 +108,8 @@ public readonly struct Rune : IEquatable<Rune>, IComparable<Rune>
         return false;
     }
 
-    public static UnicodeCategory GetUnicodeCategory(Rune value)
-    {
-        if (value.IsBmp)
-            return CharUnicodeInfo.GetUnicodeCategory((char)value._value);
-        return CharUnicodeInfo.GetUnicodeCategory(char.ConvertFromUtf32(value._value), 0);
-    }
+    public static UnicodeCategory GetUnicodeCategory(Rune value) =>
+        CharUnicodeInfo.GetUnicodeCategory(value._value);
 
     public bool Equals(Rune other) => _value == other._value;
     public override bool Equals(object? obj) => obj is Rune other && Equals(other);

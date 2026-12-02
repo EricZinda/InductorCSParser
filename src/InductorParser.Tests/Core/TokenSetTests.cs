@@ -1388,6 +1388,73 @@ public class TokenSetTests
         Assert.That(unassigned.ContainsRune(' '), Is.False);
     }
 
+    // The scan reads each code point's category with the
+    // GetUnicodeCategory(int) overload. The oracle here uses the
+    // (string, int) overload instead, the one the scan used before it
+    // switched, so the two lookups must agree for every category and every
+    // scalar value, including all of the supplementary planes. One sweep
+    // checks every category at once.
+    [Test]
+    public void Category_matches_the_string_lookup_for_every_category_and_scalar()
+    {
+        UnicodeCategory[] allCategories = (UnicodeCategory[])Enum.GetValues(typeof(UnicodeCategory));
+        TokenSet[] categorySets = new TokenSet[allCategories.Length];
+        for (int categoryIndex = 0; categoryIndex < allCategories.Length; categoryIndex++)
+            categorySets[categoryIndex] = TokenSet.Category(allCategories[categoryIndex]);
+
+        for (int codepoint = TokenSet.MinScalarValue; codepoint <= TokenSet.MaxScalarValue; codepoint++)
+        {
+            if (codepoint >= TokenSet.SurrogateLow && codepoint <= TokenSet.SurrogateHigh) continue;
+            UnicodeCategory expectedCategory = CharUnicodeInfo.GetUnicodeCategory(char.ConvertFromUtf32(codepoint), 0);
+            for (int categoryIndex = 0; categoryIndex < allCategories.Length; categoryIndex++)
+            {
+                bool expected = allCategories[categoryIndex] == expectedCategory;
+                // Manual compare keeps the failure message off the hot path.
+                if (categorySets[categoryIndex].ContainsRune(codepoint) != expected)
+                    Assert.Fail($"Category({allCategories[categoryIndex]}).ContainsRune(U+{codepoint:X4}) returned " +
+                        $"{!expected}, but the string lookup says the category is {expectedCategory}.");
+            }
+        }
+    }
+
+    [Test]
+    public void Categories_is_the_union_of_the_individual_categories()
+    {
+        TokenSet marks = TokenSet.Categories(
+            UnicodeCategory.NonSpacingMark,
+            UnicodeCategory.SpacingCombiningMark,
+            UnicodeCategory.EnclosingMark);
+        TokenSet joined = TokenSet.Category(UnicodeCategory.NonSpacingMark)
+            | TokenSet.Category(UnicodeCategory.SpacingCombiningMark)
+            | TokenSet.Category(UnicodeCategory.EnclosingMark);
+
+        Assert.That(marks == joined, Is.True);
+        Assert.That(marks.ContainsRune(0x0301), Is.True);  // COMBINING ACUTE ACCENT (Mn)
+        Assert.That(marks.ContainsRune(0x0903), Is.True);  // DEVANAGARI SIGN VISARGA (Mc)
+        Assert.That(marks.ContainsRune(0x20DD), Is.True);  // COMBINING ENCLOSING CIRCLE (Me)
+        Assert.That(marks.ContainsRune('a'), Is.False);
+    }
+
+    [Test]
+    public void Categories_counts_a_repeated_category_once()
+    {
+        TokenSet repeated = TokenSet.Categories(UnicodeCategory.MathSymbol, UnicodeCategory.MathSymbol);
+
+        Assert.That(repeated == TokenSet.Category(UnicodeCategory.MathSymbol), Is.True);
+    }
+
+    [Test]
+    public void Categories_with_no_categories_is_empty()
+    {
+        Assert.That(TokenSet.Categories().IsEmpty, Is.True);
+    }
+
+    [Test]
+    public void Categories_rejects_a_null_array()
+    {
+        Assert.Throws<ArgumentNullException>(() => TokenSet.Categories(null!));
+    }
+
     // Operator invariant -----------------------------------------------------
 
     [Test]
@@ -1714,7 +1781,7 @@ public class TokenSetTests
 
     // Independent oracle: a code point is in TokenSet.Letters iff its
     // Unicode general category is one of the five "Letter" categories.
-    // This is the same definition CategoriesUnion builds the set from, so
+    // This is the same definition Categories builds the set from, so
     // it verifies the interval representation plus the binary search
     // faithfully reproduce category membership across the whole scalar
     // space, including every code point that lands in the binary-searched
